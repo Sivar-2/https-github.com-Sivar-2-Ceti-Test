@@ -634,7 +634,8 @@ class _CheckoutModalState extends State<_CheckoutModal> with TickerProviderState
     super.dispose();
   }
 
-  void _confirmPayment(BuildContext context, CartProvider cart, double total) {
+ Future<void> _confirmPayment(BuildContext context, CartProvider cart, double total) async {
+    // 1. Validaciones previas de efectivo (Mantenemos tu lógica intacta)
     if (cart.paymentMethod == PaymentMethod.cash) {
       final cashGiven = double.tryParse(_cashCtrl.text.replaceAll(',', '.')) ?? 0;
       if (cashGiven < total) {
@@ -646,23 +647,38 @@ class _CheckoutModalState extends State<_CheckoutModal> with TickerProviderState
       cart.setCashReceived(cashGiven);
     }
 
-    // Trigger inventory deduction (Poka-yoke)
+    // 2. Trigger inventory deduction (Poka-yoke) - Actualización local
     context.read<InventoryProvider>().deductForOrder(cart.items);
-    
-    // Create the order via CartProvider (in a real app, send to OrderService)
-    // final order = cart.buildOrder(orderId: 'ORD-${DateTime.now().millisecondsSinceEpoch}');
-    // OrderService().submitOrder(...)
 
-    cart.clear(); // Clear cart after successful transaction
-    Navigator.pop(context);
-    
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(
-        content: Text('✅ Pago confirmado · ${widget.currency.format(total)}', style: GoogleFonts.plusJakartaSans(color: AppColors.textPrimary)),
-        backgroundColor: AppColors.card,
-        behavior: SnackBarBehavior.floating,
-      ),
-    );
+    // 3. LA MAGIA OFFLINE-FIRST: Guardar en Hive y subir a Firebase
+    final bool exito = await cart.processCheckout();
+
+    if (exito) {
+      // Cerramos el modal de cobro de forma segura
+      if (context.mounted) Navigator.pop(context);
+
+      // Mostramos la confirmación premium
+      if (context.mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text('✅ Pago confirmado y guardado · ${widget.currency.format(total)}', style: GoogleFonts.plusJakartaSans(color: AppColors.textPrimary)),
+            backgroundColor: AppColors.card,
+            behavior: SnackBarBehavior.floating,
+          ),
+        );
+      }
+    } else {
+      // Manejo de errores 
+      if (context.mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text('❌ Error al procesar la orden', style: GoogleFonts.plusJakartaSans(color: Colors.white)),
+            backgroundColor: AppColors.coral,
+            behavior: SnackBarBehavior.floating,
+          ),
+        );
+      }
+    }
   }
 
   @override

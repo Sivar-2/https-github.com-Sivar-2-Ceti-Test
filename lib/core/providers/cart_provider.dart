@@ -1,19 +1,29 @@
 import 'package:flutter/foundation.dart';
+import 'package:uuid/uuid.dart'; // Asegúrate de tener este paquete o usar una función para generar IDs
 import '../models/product_model.dart';
+// TODO: Descomenta esto cuando hayas copiado el OrderModel de los pasos anteriores
+// import '../models/order_model.dart'; 
+import '../services/sync_service.dart'; // Importamos nuestro nuevo servicio
 
 /// ──────────────────────────────────────────────────────────────────────────────
-/// CartProvider — Poka-yoke Cart State Management
+/// CartProvider — Poka-yoke Cart State Management + Offline First Sincronización
 ///
 /// Manages the current order cart with full validation:
 /// - Prevents adding products with insufficient stock
 /// - Tracks custom notes per item
 /// - Calculates totals, change, and loyalty points
 /// - Supports order mode (takeaway/dine-in/delivery)
+/// - Sincroniza offline first (Nuevo!)
 /// ──────────────────────────────────────────────────────────────────────────────
 
 class CartProvider extends ChangeNotifier {
-  // ── Cart State ──────────────────────────────────────────────────────────────
+  // Inicializamos el servicio de sincronización
+  final SyncService _syncService = SyncService();
+  // Inicializamos generador de IDs únicos (requiere el paquete uuid)
+  final Uuid _uuid = const Uuid(); 
 
+  // ── Cart State ──────────────────────────────────────────────────────────────
+  // ... (Todo tu estado anterior se mantiene exactamente igual) ...
   final List<OrderItem> _items = [];
   OrderMode _mode = OrderMode.takeaway;
   int? _selectedTable;
@@ -23,7 +33,7 @@ class CartProvider extends ChangeNotifier {
   String _source = 'pos';
 
   // ── Getters ─────────────────────────────────────────────────────────────────
-
+  // ... (Todos tus getters se mantienen exactamente igual) ...
   List<OrderItem> get items => List.unmodifiable(_items);
   int get itemCount => _items.fold(0, (s, i) => s + i.quantity);
   bool get isEmpty => _items.isEmpty;
@@ -50,10 +60,7 @@ class CartProvider extends ChangeNotifier {
   int get loyaltyPoints => subtotal.truncate();
 
   // ── Cart Operations ─────────────────────────────────────────────────────────
-
-  /// Add a product to the cart. If already present, increment quantity.
-  /// Returns `false` if the product is blocked (stock validation must be
-  /// handled upstream before calling this).
+  // ... (Todos tus métodos de operaciones de carrito se mantienen igual) ...
   void addItem(Product product, {String? customNotes, List<String>? extras}) {
     final idx = _items.indexWhere((i) => i.productId == product.id);
 
@@ -77,7 +84,7 @@ class CartProvider extends ChangeNotifier {
     notifyListeners();
   }
 
-  /// Update notes and extras for an existing cart item.
+
   void updateItem(int index, {String? customNotes, List<String>? extras}) {
     if (index < 0 || index >= _items.length) return;
     _items[index] = _items[index].copyWith(
@@ -87,8 +94,9 @@ class CartProvider extends ChangeNotifier {
     notifyListeners();
   }
 
-  /// Decrease quantity by 1; remove the item if quantity reaches 0.
+
   void decrementItem(int index) {
+
     if (index < 0 || index >= _items.length) return;
     if (_items[index].quantity > 1) {
       _items[index] = _items[index].copyWith(
@@ -100,7 +108,7 @@ class CartProvider extends ChangeNotifier {
     notifyListeners();
   }
 
-  /// Increment quantity by 1.
+
   void incrementItem(int index) {
     if (index < 0 || index >= _items.length) return;
     _items[index] = _items[index].copyWith(
@@ -109,14 +117,14 @@ class CartProvider extends ChangeNotifier {
     notifyListeners();
   }
 
-  /// Remove an item entirely from the cart.
+
   void removeItem(int index) {
     if (index < 0 || index >= _items.length) return;
     _items.removeAt(index);
     notifyListeners();
   }
 
-  /// Get quantity in cart for a given product id.
+
   int quantityOf(String productId) {
     final found = _items.where((i) => i.productId == productId);
     if (found.isEmpty) return 0;
@@ -124,7 +132,7 @@ class CartProvider extends ChangeNotifier {
   }
 
   // ── Order Configuration ─────────────────────────────────────────────────────
-
+  // ... (Todos tus métodos de configuración de la orden se mantienen igual) ...
   void setMode(OrderMode m) {
     _mode = m;
     if (m != OrderMode.dineIn) _selectedTable = null;
@@ -156,11 +164,60 @@ class CartProvider extends ChangeNotifier {
     notifyListeners();
   }
 
-  // ── Build Order ─────────────────────────────────────────────────────────────
+  // ── Checkout & Sincronización (NUEVO) ───────────────────────────────────────
 
-  /// Creates an Order object from the current cart state.
-  /// The order starts as [pending] if sourced from AI/chat,
-  /// or [confirmed] if validated at the POS.
+  /// Procesa la venta, la guarda offline y la intenta sincronizar.
+  /// Devuelve true si el proceso fue exitoso (localmente) para que la UI reaccione.
+  Future<bool> processCheckout({String? operatorId}) async {
+    if (!canCheckout) return false;
+
+    // 1. Generar ID único para la transacción
+    final String newOrderId = _uuid.v4(); 
+
+    // 2. Construir el objeto de orden original
+    final order = buildOrder(
+      orderId: newOrderId,
+      operatorId: operatorId,
+      fromAI: false,
+    );
+
+    // 3. Convertir la orden a un Mapa dinámico para el motor offline
+    // Usamos los campos clave que determinamos en tu arquitectura
+    final Map<String, dynamic> orderMap = {
+      'id': order.id,
+      'subtotal': order.subtotal,
+      'createdAt': order.createdAt.toIso8601String(),
+      'paymentMethod': order.paymentMethod.toString(),
+      'mode': order.mode.toString(),
+      'tableNumber': order.tableNumber,
+      'customerPhone': order.customerPhone,
+      'loyaltyPointsEarned': order.loyaltyPointsEarned,
+      'source': order.source,
+      'items': items.map((item) => {
+        'productId': item.productId,
+        'productName': item.productName,
+        'unitPrice': item.unitPrice,
+        'quantity': item.quantity,
+        'lineTotal': item.lineTotal,
+        'customNotes': item.customNotes,
+        'extras': item.extras,
+      }).toList(),
+    };
+
+    try {
+      // Mandar al motor Offline-First
+      await _syncService.saveOrderOffline(newOrderId, orderMap);
+
+      // 4. Limpiar el carrito para el siguiente cliente
+      clear();
+      return true;
+    } catch (e) {
+      print("Error en el flujo de checkout: \$e");
+      return false;
+    }
+  }
+
+  // ── Build Order (Se mantiene, pero ahora es privado o usado internamente) ─
   Order buildOrder({
     required String orderId,
     String? operatorId,
@@ -186,9 +243,9 @@ class CartProvider extends ChangeNotifier {
   }
 
   // ── Reset ───────────────────────────────────────────────────────────────────
-
-  /// Clears the entire cart and resets all configuration to defaults.
+  
   void clear() {
+
     _items.clear();
     _mode = OrderMode.takeaway;
     _selectedTable = null;
@@ -199,3 +256,4 @@ class CartProvider extends ChangeNotifier {
     notifyListeners();
   }
 }
+

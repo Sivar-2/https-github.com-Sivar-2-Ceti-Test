@@ -1,0 +1,29 @@
+{
+  "project_info": {
+    "project_number": "154352060311",
+    "project_id": "ceti-app-2026",
+    "storage_bucket": "ceti-app-2026.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:154352060311:android:722e1ce3e329fd460c26d2",
+        "android_client_info": {
+          "package_name": "com.ceti.ceti_app"
+        }
+      },
+      "oauth_client": [],
+      "api_key": [
+        {
+          "current_key": "AIzaSyBhJYJpK1JjDp1PUvjBm2tl-q1VEySJ2rs"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": []
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}
